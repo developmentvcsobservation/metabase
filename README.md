@@ -1,3 +1,15 @@
+# Building an image
+
+Navigate to your metabase root folder and run this command in your Terminal (Choose a correct version, this example uses version 0.54.4):
+docker build -t local-metabase --build-arg VERSION=0.54.4 .
+
+To push it to Dockerhub use the following (If this version is also your latest add an extra tag with "latest" and also push this one to Dockerhub):
+docker tag local-metabase vcsinnovation/metabase:v0.54.4
+docker tag local-metabase vcsinnovation/metabase:latest
+docker push vcsinnovation/metabase:v0.54.4
+docker push vcsinnovation/metabase:latest
+
+
 # Metabase
 
 [Metabase](https://www.metabase.com) is the easy, open-source way for everyone in your company to ask questions and learn from data.

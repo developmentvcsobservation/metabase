@@ -54,6 +54,7 @@ export interface DataGridProps<TData>
   showRowsCount?: boolean;
   isColumnReorderingDisabled?: boolean;
   theme?: DataGridTheme;
+  rowHeight?: number;
   tableFooterExtraButtons?: React.ReactNode;
 }
 
@@ -77,6 +78,7 @@ export const DataGrid = function DataGrid<TData>({
   onHeaderCellClick,
   onAddColumnClick,
   onWheel,
+  rowHeight,
   tableFooterExtraButtons,
 }: DataGridProps<TData>) {
   const {
@@ -276,10 +278,12 @@ export const DataGrid = function DataGrid<TData>({
                   virtualRow != null
                     ? {
                         position: "absolute",
-                        minHeight: `${virtualRow.size}px`,
+                        height: `${rowHeight ?? virtualRow.size}px`,
                         transform: `translateY(${virtualRow.start}px)`,
                       }
-                    : {};
+                    : rowHeight != null
+                      ? { height: `${rowHeight}px` }
+                      : {};
 
                 const dataIndex =
                   virtualRow != null ? virtualRow.index : row.index;

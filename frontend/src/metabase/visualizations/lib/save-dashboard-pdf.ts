@@ -24,8 +24,6 @@ export const DASHBOARD_PDF_EXPORT_ROOT_ID =
 export const DASHBOARD_HEADER_PARAMETERS_PDF_EXPORT_NODE_ID =
   "Dashboard-Parameters-Content";
 
-const TARGET_ASPECT_RATIO = 21 / 17;
-
 interface DashCardBounds {
   top: number;
   bottom: number;
@@ -92,22 +90,33 @@ export const findPageBreakCandidates = (
 
 export const getPageBreaks = (
   sortedCards: DashCardBounds[],
-  optimalPageHeight: number,
-  totalHeight: number,
-  minPageHeight: number,
-  offset = 0,
+  optimalPageHeight: number, // in BRON-ruimte (CSS px)
+  totalHeight: number,       // in BRON-ruimte (CSS px)
+  minPageHeight: number,     // in BRON-ruimte (CSS px)
+  offset = 0,                // in BRON-ruimte (CSS px)
 ): number[] => {
-  if (sortedCards.length === 0) {
-    return [];
-  }
+  if (sortedCards.length === 0) return [];
 
   const pageBreakCandidates = findPageBreakCandidates(sortedCards, offset);
-  const canFitAllCardsInOnePage = optimalPageHeight >= totalHeight;
+  const needPagination = totalHeight > optimalPageHeight;
 
-  if (pageBreakCandidates.length === 0 || canFitAllCardsInOnePage) {
-    return [];
+  // Alles past op één pagina → geen breaks nodig
+  if (!needPagination) return [];
+
+  // === Fallback #1: geen kandidaten? Maak synthetische breaks. ===
+  if (pageBreakCandidates.length === 0) {
+    const breaks: number[] = [];
+    let pos = offset + Math.max(minPageHeight, optimalPageHeight);
+    // knip op nette A4-hoogte tot we door de content heen zijn
+    while (pos < totalHeight) {
+      breaks.push(pos);
+      pos += optimalPageHeight;
+    }
+    // zorg dat we niet per ongeluk exact op totalHeight eindigen
+    return breaks.filter((b) => b > offset && b < totalHeight - 1);
   }
 
+  // === Bestaande 'smart' selectie ===
   const result: number[] = [];
   let currentPageStart = 0;
   let candidateIndex = 0;
@@ -115,6 +124,7 @@ export const getPageBreaks = (
   while (currentPageStart < totalHeight) {
     const targetBreakPoint = currentPageStart + optimalPageHeight;
 
+    // sla kandidaten over die te dicht bij de paginastart zitten
     while (
       candidateIndex < pageBreakCandidates.length &&
       pageBreakCandidates[candidateIndex] <= currentPageStart + minPageHeight
@@ -122,9 +132,7 @@ export const getPageBreaks = (
       candidateIndex++;
     }
 
-    if (candidateIndex >= pageBreakCandidates.length) {
-      break;
-    }
+    if (candidateIndex >= pageBreakCandidates.length) break;
 
     let bestBreak = pageBreakCandidates[candidateIndex];
 
@@ -138,8 +146,21 @@ export const getPageBreaks = (
       }
     }
 
+    if (bestBreak >= totalHeight - 1) break; // geen zin om op of voorbij het eind te breken
+
     result.push(bestBreak);
     currentPageStart = bestBreak;
+  }
+
+  // === Fallback #2: nog steeds geen breaks maar wél nodig → synthetisch ===
+  if (result.length === 0) {
+    const breaks: number[] = [];
+    let pos = offset + Math.max(minPageHeight, optimalPageHeight);
+    while (pos < totalHeight) {
+      breaks.push(pos);
+      pos += optimalPageHeight;
+    }
+    return breaks.filter((b) => b > offset && b < totalHeight - 1);
   }
 
   return result;
@@ -198,6 +219,7 @@ export const saveDashboardPdf = async ({
     console.warn("No dashboard content found", selector);
     return;
   }
+
   const cardsBounds = getSortedDashCardBounds(gridNode);
 
   const pdfHeader = createHeaderElement(dashboardName, HEADER_MARGIN_BOTTOM);
@@ -220,12 +242,16 @@ export const saveDashboardPdf = async ({
   gridNode.removeChild(pdfHeader);
 
   const contentWidth = gridNode.offsetWidth;
-  const width = contentWidth + PAGE_PADDING * 2;
 
-  const size = getBrandingSize(width);
+  // Breedte die we renderen in het PDF (A4 portrait). Wil je landscape? Verwissel de rule hieronder.
+  const pdfOrientation: "portrait" | "landscape" = "portrait";
+
+  // Hoogte van branding/header/parameters die bovenin je canvas staan (in BRON-pixels)
+  const size = getBrandingSize(contentWidth + PAGE_PADDING * 2);
   const brandingHeight = getBrandingConfig(size).h;
   const verticalOffset =
     headerHeight + parametersHeight + (includeBranding ? brandingHeight : 0);
+
   const contentHeight = gridNode.offsetHeight + verticalOffset;
 
   const rawBackgroundColor = getComputedStyle(document.documentElement)
@@ -246,7 +272,8 @@ export const saveDashboardPdf = async ({
     width: contentWidth,
     useCORS: true,
     backgroundColor,
-    scale: Math.min(window.devicePixelRatio || 1, 2),
+    // Render at least 2x to compensate for compression when scaled down to A4
+    scale: Math.max(2, window.devicePixelRatio || 1),
     // We have patched html2canvas so that we can use our Nonce token. Without the patch, it complains
     // that the token is not long enough
     cspNonce: getCspNonce(),
@@ -255,17 +282,11 @@ export const saveDashboardPdf = async ({
       node.style.height = `${contentHeight}px`;
       node.style.backgroundColor = backgroundColor;
 
-      // Handle all dashboard card containers and their children
       const dashboardCards = node.querySelectorAll("[data-dashcard-key]");
       dashboardCards.forEach((card) => {
         if (card instanceof HTMLElement) {
-          // Set background color for the card container
           card.style.backgroundColor = backgroundColor;
-
-          // Remove any box shadows that might cause grey borders
           card.style.boxShadow = "none";
-
-          // Set a clean border if needed
           card.style.border = "1px solid var(--mb-color-border-neutral)";
         }
       });
@@ -299,87 +320,108 @@ export const saveDashboardPdf = async ({
 
   const { default: jspdf } = await import("jspdf");
 
-  // Page page height cannot be smaller than page width otherwise the content will be cut off
-  // or the page should have a landscape orientation.
-  const minPageHeight = contentWidth;
-  const optimalPageHeight = Math.round(width * TARGET_ASPECT_RATIO);
+  // éénmalig vóór de loop (stel 1x provisoir een pagina toe om maten te lezen)
+  const probe = new jspdf({ unit: "px", format: "a4", orientation: "portrait", hotfixes: ["px_scaling"], compress: true });
+  // optioneel: probe.deletePage(1) als je hem niet wilt gebruiken
+  const pageW = probe.internal.pageSize.getWidth();
+  const pageH = probe.internal.pageSize.getHeight();
+  const innerW = pageW - PAGE_PADDING * 2;
+  const innerH = pageH - PAGE_PADDING * 2;
+  const scaleToFit = innerW / contentWidth;
+
+  // Zoveel BRON-hoogte past er op één A4-pagina na schalen:
+  const optimalSourceHeightPerPage = innerH / scaleToFit;
+  // Hou een redelijk minimum aan (voorkomt minuscule pagina’s)
+  const minSourceHeightPerPage = Math.max(200, optimalSourceHeightPerPage * 0.4);
+
   const pageBreaks = getPageBreaks(
     cardsBounds,
-    optimalPageHeight - PAGE_PADDING * 2,
+    Math.round(optimalSourceHeightPerPage - PAGE_PADDING * 0), // geen extra marge in bron-ruimte
     contentHeight,
-    minPageHeight,
+    Math.round(minSourceHeightPerPage),
     verticalOffset,
   );
+
+  console.debug("totalHeight", contentHeight);
+  console.debug("optimalSourceHeightPerPage", optimalSourceHeightPerPage);
+  console.debug("pageBreaks", pageBreaks);
 
   const pdf = new jspdf({
     unit: "px",
     hotfixes: ["px_scaling"],
+    format: "a4",
+    orientation: pdfOrientation,
+    compress: true,
   });
 
-  // Remove initial empty page
+  // Weg met de lege startpagina
   pdf.deletePage(1);
 
-  const scale = window.devicePixelRatio || 1;
+  const scale = image.width / contentWidth; // effectieve html2canvas schaal tov CSS px
 
+  // Pagina-einden in bron-ruimte
   const pageEnds = [...pageBreaks, contentHeight];
   let prevBreak = 0;
 
   pageEnds.forEach((pageBreak, index) => {
     const isFirstPage = index === 0;
     const isLastPage = index === pageEnds.length - 1;
-    const pageBreaksDiff = pageBreak - prevBreak;
 
-    // Special case for the last page: if it is too short expand its height
-    // to optimalPageHeight to avoid its being trimmed horizontally
-    const pageHeight = !isLastPage
-      ? pageBreaksDiff + PAGE_PADDING * 2
-      : Math.max(pageBreaksDiff + PAGE_PADDING * 2, optimalPageHeight);
+    // Voor laatste pagina hoeven we niet op te vullen; we gebruiken altijd vaste A4
+    pdf.addPage();
 
-    pdf.addPage([width, pageHeight]);
+    const pageW = pdf.internal.pageSize.getWidth();
+    const pageH = pdf.internal.pageSize.getHeight();
 
-    // Add background color to the page
+    // Marges
+    const pdfMargin = PAGE_PADDING;
+    const innerW = pageW - pdfMargin * 2;
+    const innerH = pageH - pdfMargin * 2;
+
+    // (Her)bereken schaal o.b.v. de echte pagina-binnenbreedte
+    const scaleToFit = innerW / contentWidth;
+
+    // ... achtergrond vullen met de échte pageW/pageH
     pdf.setFillColor(backgroundColor);
-    pdf.rect(0, 0, width, pageHeight, "F");
+    pdf.rect(0, 0, pageW, pageH, "F");
 
-    // Calculate the source and destination dimensions for this page slice
-    const sourceY = prevBreak;
-    const sourceHeight = pageBreaksDiff;
+    // Snij de bron-canvas (zoals je al doet)
+    const sourceSliceHeight = pageBreak - prevBreak;
+    const destSliceHeight = sourceSliceHeight * scaleToFit;
 
-    // Single page canvas
+    // Tussen-canvas tekenen (zoals je al deed)
     const pageCanvas = document.createElement("canvas");
-
-    pageCanvas.width = contentWidth * scale;
-    pageCanvas.height = sourceHeight * scale;
+    pageCanvas.width = contentWidth * scale;       // scale = html2canvas-schaal
+    pageCanvas.height = sourceSliceHeight * scale;
     const ctx = pageCanvas.getContext("2d");
-
     if (ctx) {
       ctx.drawImage(
         image,
         0,
-        sourceY * scale,
+        prevBreak * scale,
         contentWidth * scale,
-        sourceHeight * scale,
+        sourceSliceHeight * scale,
         0,
         0,
         contentWidth * scale,
-        sourceHeight * scale,
+        sourceSliceHeight * scale,
       );
 
+      // Belangrijk: gebruik innerW en destSliceHeight die bij de ÉCHTE pagina horen
       pdf.addImage(
         pageCanvas,
         "JPEG",
-        PAGE_PADDING,
-        PAGE_PADDING,
-        contentWidth,
-        sourceHeight,
+        pdfMargin,
+        pdfMargin,
+        innerW,
+        destSliceHeight,
+        undefined,
+        "FAST",
       );
 
       if (isFirstPage && includeBranding) {
-        const url =
-          "https://www.metabase.com?utm_source=product&utm_medium=export&utm_campaign=exports_branding&utm_content=pdf_export";
-
-        pdf.link(PAGE_PADDING, PAGE_PADDING, contentWidth, brandingHeight, {
-          url,
+        pdf.link(pdfMargin, pdfMargin, innerW, brandingHeight * scaleToFit, {
+          url: "https://www.metabase.com?utm_source=product&utm_medium=export&utm_campaign=exports_branding&utm_content=pdf_export",
         });
       }
     }
